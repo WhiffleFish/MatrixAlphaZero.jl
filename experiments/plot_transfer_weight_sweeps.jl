@@ -83,16 +83,15 @@ function learned_panel(dir, title)
     budgets = sort!(unique(Int.(data[:, col["queries"]])))
     palette = cgrad(:viridis, max(length(budgets), 2); categorical=true)
     p = plot(;
-        xscale=:log10, xlabel=L"\mathrm{Transfer\ weight}\ w = \mathrm{prior\_scale}/T_1",
-        ylabel="Seat-balanced utility vs. -RT", legend=:outertop, legend_column=-1,
-        legendtitle="Queries",
-        title, titlefontsize=AAAI_POINTSIZE, guidefontsize=AAAI_POINTSIZE,
-        tickfontsize=AAAI_POINTSIZE, legendfontsize=AAAI_POINTSIZE - 1,
-        legendtitlefontsize=AAAI_POINTSIZE - 1, framestyle=:box, grid=false,
+        xscale=:log10, xlabel=L"\mathrm{Transfer\ weight}\ w",
+        ylabel="Utility vs. SM-AZ(-RT)", legend=false, left_margin=4Plots.mm, title,
+        titlefontsize=AAAI_POINTSIZE, guidefontsize=AAAI_POINTSIZE,
+        tickfontsize=AAAI_POINTSIZE, framestyle=:box, grid=false,
         fontfamily="Computer Modern",
     )
     hline!(p, [0.0]; color=:gray, linestyle=:dot, label="")
     source_queries = nothing
+    band_lo, band_hi = Inf, -Inf  # CI extent at the two smallest weights
     for (k, q) in enumerate(budgets)
         # w = 0 has no place on a log axis; it is SM-AZ(-RT) itself.
         r = sort([i for i in axes(data, 1)
@@ -103,12 +102,40 @@ function learned_panel(dir, title)
         source_queries = Float64(data[first(r), col["prior_scale"]]) / first(w)
         u = Float64.(data[r, col["seat_balanced_utility"]])
         se = Float64.(data[r, col["seat_balanced_stderr"]])
+        near = 1:min(2, length(u))
+        band_lo = min(band_lo, minimum(u[near] .- 1.96 .* se[near]))
+        band_hi = max(band_hi, maximum(u[near] .+ 1.96 .* se[near]))
         plot!(p, w, u; ribbon=1.96 .* se, fillalpha=0.15, marker=:circle, markersize=2,
               color=palette[k], label=string(q))
     end
-    isnothing(source_queries) ||
-        vline!(p, [DEPLOYED_SCALE / source_queries]; color=:black, linestyle=:dash,
-               alpha=0.5, label="deployed")
+    # Label the deployed weight on the axes; a fifth legend entry overflows the
+    # column. The label sits in the larger empty gap above or below the curves.
+    if !isnothing(source_queries)
+        deployed = DEPLOYED_SCALE / source_queries
+        vline!(p, [deployed]; color=:black, linestyle=:dash, alpha=0.5, label="")
+        lo, hi = ylims(p)
+        label_y = hi - band_hi > band_lo - lo ? (hi + band_hi) / 2 : (lo + band_lo) / 2
+        annotate!(p, deployed / 1.25, label_y,
+                  text("deployed", AAAI_POINTSIZE - 1, :center, "Computer Modern";
+                       rotation=90))
+    end
+    return (; plot=p, budgets)
+end
+
+# Shared legend for the stacked panels, drawn by hand in a blank strip: GR
+# stretches a multi-column legend across the whole figure and clips its edge.
+function queries_legend(budgets)
+    palette = cgrad(:viridis, max(length(budgets), 2); categorical=true)
+    p = plot(; framestyle=:none, grid=false, ticks=nothing, legend=false,
+             xlims=(0, 1), ylims=(0, 1), margin=0Plots.mm)
+    font(halign) = ("Computer Modern", AAAI_POINTSIZE - 1, halign)
+    annotate!(p, 0.2, 0.5, text("Search queries:", font(:right)...))
+    for (k, q) in enumerate(budgets)
+        x = 0.27 + 0.19 * (k - 1)
+        plot!(p, [x - 0.05, x - 0.01], [0.5, 0.5]; color=palette[k])
+        scatter!(p, [x - 0.03], [0.5]; color=palette[k], markersize=2)
+        annotate!(p, x, 0.5, text(string(q), font(:left)...))
+    end
     return p
 end
 
@@ -118,8 +145,15 @@ function plot_learned(dubin_dir, sda_dir, output)
         learned_panel(sda_dir, "(c) SDA"),
     ])
     isempty(panels) && return nothing
-    p = plot(panels...; layout=(length(panels), 1),
-             size=(AAAI_COLUMN_WIDTH_BP, 170 * length(panels)))
+    # Stacked panels share one legend (top) and one x label (bottom).
+    for panel in panels[1:end-1]
+        plot!(panel.plot; xlabel="")
+    end
+    n = length(panels)
+    legend_height = 0.05
+    heights = [legend_height; fill((1 - legend_height) / n, n)]
+    p = plot(queries_legend(first(panels).budgets), (panel.plot for panel in panels)...;
+             layout=grid(n + 1, 1; heights), size=(AAAI_COLUMN_WIDTH_BP, 150 * n + 30))
     for ext in ("pdf", "png")
         savefig(p, joinpath(output, "learned_transfer_weight.$(ext)"))
     end
